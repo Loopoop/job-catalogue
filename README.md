@@ -37,6 +37,7 @@ docker compose up -d --build
 ## 📡 API Endpoints Summary
 
 - `GET /api/health` - Server healthcheck
+- `POST /api/login` - Authenticate user credentials against MongoDB
 - `GET /api/users` - Get all registered staff/users
 - `POST /api/users` - Create user profile
 - `DELETE /api/users/:id` - Remove user profile

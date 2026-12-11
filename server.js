@@ -56,6 +56,32 @@ app.get("/api/health", (req, res) => {
   res.json({ status: "OK", database: "MongoDB", timestamp: new Date() });
 });
 
+// AUTH API
+app.post("/api/login", async (req, res) => {
+  try {
+    const { username, password } = req.body || {};
+    if (!username || !password) {
+      return res.status(400).json({ error: "Username and password are required" });
+    }
+    const trimmedUsername = String(username).trim();
+    const trimmedPassword = String(password).trim();
+    const escapedUsername = trimmedUsername.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+    const user = await User.findOne({
+      username: { $regex: new RegExp(`^${escapedUsername}$`, "i") },
+      password: trimmedPassword,
+    });
+
+    if (!user) {
+      return res.status(401).json({ error: "Invalid username or password" });
+    }
+
+    res.json(user);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // USERS API
 app.get("/api/users", async (req, res) => {
   try {
