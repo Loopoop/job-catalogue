@@ -49,6 +49,67 @@ async function seedInitialData() {
   }
 }
 
+// --- AUTHENTICATION & TOKEN HELPERS ---
+const crypto = require("crypto");
+const JWT_SECRET = process.env.JWT_SECRET || "jobcataloger_secure_secret_key_2026";
+
+function generateToken(user) {
+  const payload = {
+    id: user.id,
+    username: user.username,
+    role: user.role,
+    exp: Date.now() + 7 * 24 * 60 * 60 * 1000, // 7 days
+  };
+  const payloadBase64 = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const signature = crypto
+    .createHmac("sha256", JWT_SECRET)
+    .update(payloadBase64)
+    .digest("base64url");
+  return `${payloadBase64}.${signature}`;
+}
+
+function verifyToken(token) {
+  if (!token) return null;
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [payloadBase64, signature] = parts;
+  const expectedSignature = crypto
+    .createHmac("sha256", JWT_SECRET)
+    .update(payloadBase64)
+    .digest("base64url");
+  if (signature !== expectedSignature) return null;
+
+  try {
+    const payload = JSON.parse(Buffer.from(payloadBase64, "base64url").toString("utf8"));
+    if (payload.exp && Date.now() > payload.exp) return null;
+    return payload;
+  } catch (err) {
+    return null;
+  }
+}
+
+// Authentication Middleware
+function requireAuth(req, res, next) {
+  const authHeader = req.headers.authorization || req.headers["x-auth-token"];
+  if (!authHeader) {
+    return res.status(401).json({ error: "Unauthorized: Authentication token required" });
+  }
+  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : authHeader;
+  const decoded = verifyToken(token);
+  if (!decoded) {
+    return res.status(401).json({ error: "Unauthorized: Invalid or expired token" });
+  }
+  req.user = decoded;
+  next();
+}
+
+function requireAdmin(req, res, next) {
+  if (!req.user || req.user.role !== "ADMIN") {
+    return res.status(403).json({ error: "Forbidden: Admin privileges required" });
+  }
+  next();
+}
+
 // --- REST API ENDPOINTS ---
 
 // Healthcheck
@@ -76,14 +137,18 @@ app.post("/api/login", async (req, res) => {
       return res.status(401).json({ error: "Invalid username or password" });
     }
 
-    res.json(user);
+    const token = generateToken(user);
+    const responseUser = user.toObject();
+    responseUser.token = token;
+
+    res.json(responseUser);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// USERS API
-app.get("/api/users", async (req, res) => {
+// USERS API (Protected)
+app.get("/api/users", requireAuth, async (req, res) => {
   try {
     const users = await User.find().sort({ role: 1, name: 1 });
     res.json(users);
@@ -92,7 +157,7 @@ app.get("/api/users", async (req, res) => {
   }
 });
 
-app.post("/api/users", async (req, res) => {
+app.post("/api/users", requireAuth, requireAdmin, async (req, res) => {
   try {
     const lastUser = await User.findOne().sort({ id: -1 });
     const nextId = lastUser ? lastUser.id + 1 : 1;
@@ -103,7 +168,23 @@ app.post("/api/users", async (req, res) => {
   }
 });
 
-app.delete("/api/users/:id", async (req, res) => {
+app.put("/api/users/:id", requireAuth, async (req, res) => {
+  try {
+    const updatedUser = await User.findOneAndUpdate(
+      { id: parseInt(req.params.id) },
+      req.body,
+      { new: true }
+    );
+    if (!updatedUser) {
+      return res.status(404).json({ error: "User not found" });
+    }
+    res.json(updatedUser);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete("/api/users/:id", requireAuth, requireAdmin, async (req, res) => {
   try {
     await User.deleteOne({ id: parseInt(req.params.id) });
     res.json({ message: "User deleted successfully" });
@@ -112,8 +193,8 @@ app.delete("/api/users/:id", async (req, res) => {
   }
 });
 
-// CATEGORIES API
-app.get("/api/categories", async (req, res) => {
+// CATEGORIES API (Protected)
+app.get("/api/categories", requireAuth, async (req, res) => {
   try {
     const categories = await Category.find().sort({ name: 1 });
     res.json(categories);
@@ -122,7 +203,7 @@ app.get("/api/categories", async (req, res) => {
   }
 });
 
-app.post("/api/categories", async (req, res) => {
+app.post("/api/categories", requireAuth, requireAdmin, async (req, res) => {
   try {
     const lastCat = await Category.findOne().sort({ id: -1 });
     const nextId = lastCat ? lastCat.id + 1 : 1;
@@ -133,8 +214,8 @@ app.post("/api/categories", async (req, res) => {
   }
 });
 
-// PRODUCTS API
-app.get("/api/products", async (req, res) => {
+// PRODUCTS API (Protected)
+app.get("/api/products", requireAuth, async (req, res) => {
   try {
     const products = await Product.find().sort({ name: 1 });
     res.json(products);
@@ -143,7 +224,7 @@ app.get("/api/products", async (req, res) => {
   }
 });
 
-app.post("/api/products", async (req, res) => {
+app.post("/api/products", requireAuth, requireAdmin, async (req, res) => {
   try {
     const lastProduct = await Product.findOne().sort({ id: -1 });
     const nextId = lastProduct ? lastProduct.id + 1 : 1;
@@ -154,7 +235,7 @@ app.post("/api/products", async (req, res) => {
   }
 });
 
-app.put("/api/products/:id", async (req, res) => {
+app.put("/api/products/:id", requireAuth, requireAdmin, async (req, res) => {
   try {
     const updated = await Product.findOneAndUpdate(
       { id: parseInt(req.params.id) },
@@ -167,7 +248,7 @@ app.put("/api/products/:id", async (req, res) => {
   }
 });
 
-app.patch("/api/products/:id/stock", async (req, res) => {
+app.patch("/api/products/:id/stock", requireAuth, async (req, res) => {
   try {
     const { stockQuantity } = req.body;
     const updated = await Product.findOneAndUpdate(
@@ -181,7 +262,7 @@ app.patch("/api/products/:id/stock", async (req, res) => {
   }
 });
 
-app.delete("/api/products/:id", async (req, res) => {
+app.delete("/api/products/:id", requireAuth, requireAdmin, async (req, res) => {
   try {
     await Product.deleteOne({ id: parseInt(req.params.id) });
     res.json({ message: "Product deleted successfully" });
@@ -190,8 +271,8 @@ app.delete("/api/products/:id", async (req, res) => {
   }
 });
 
-// SALES API
-app.get("/api/sales", async (req, res) => {
+// SALES API (Protected)
+app.get("/api/sales", requireAuth, async (req, res) => {
   try {
     const sales = await SaleTransaction.find().sort({ timestamp: -1 });
     res.json(sales);
@@ -200,7 +281,7 @@ app.get("/api/sales", async (req, res) => {
   }
 });
 
-app.post("/api/sales", async (req, res) => {
+app.post("/api/sales", requireAuth, async (req, res) => {
   try {
     const {
       productId,
